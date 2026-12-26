@@ -1,0 +1,266 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Organization {
+  id                 String    @id @default(uuid()) @db.Uuid
+  name               String
+  createdAt          DateTime  @default(now())
+  trialEndsAt        DateTime  @default(dbgenerated("(now() + '30 days'::interval)"))
+  /// active, past_due or ended. Empty until the first payment.
+  planStatus         String?
+  planUntil          DateTime?
+  /// The plan stops at planUntil.
+  planEnding         Boolean   @default(false)
+  /// How many units the current bill covers.
+  planCount          Int       @default(1)
+  stripeCustomer     String?   @unique
+  stripeSubscription String?
+  stripeItem         String?
+  payments           Payment[]
+  users              User[]
+  members            Member[]
+}
+
+model User {
+  id                 String          @id @default(uuid()) @db.Uuid
+  email              String?         @unique
+  name               String
+  role               String
+  passwordHash       String?
+  mustChangePassword Boolean         @default(false)
+  failedLogins       Int             @default(0)
+  lockedUntil        DateTime?
+  disabledAt         DateTime?
+  orgId              String?         @db.Uuid
+  org                Organization?   @relation(fields: [orgId], references: [id])
+  refreshTokens      RefreshToken[]
+  passwordResets     PasswordReset[]
+  createdAt          DateTime        @default(now())
+  member             Member?
+
+  @@index([orgId])
+}
+
+model RefreshToken {
+  id           String    @id @default(uuid()) @db.Uuid
+  userId       String    @db.Uuid
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  family       String    @db.Uuid
+  tokenHash    String    @unique
+  expiresAt    DateTime
+  revokedAt    DateTime?
+  /// Set only when a phone swapped this token for a new one.
+  replacedById String?   @db.Uuid
+  createdAt    DateTime  @default(now())
+
+  @@index([family])
+  @@index([userId])
+}
+
+model PasswordReset {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}
+
+model AuditLog {
+  id        BigInt   @id @default(autoincrement())
+  at        DateTime @default(now())
+  actorId   String?  @db.Uuid
+  actorRole String?
+  orgId     String?  @db.Uuid
+  action    String
+  entity    String
+  entityId  String?
+  detail    Json?
+
+  @@index([orgId, at])
+  @@index([entity, entityId])
+}
+
+model StoredFile {
+  id        String   @id @default(uuid()) @db.Uuid
+  orgId     String?  @db.Uuid
+  ownerId   String?  @db.Uuid
+  name      String
+  mime      String
+  size      Int
+  sha256    String
+  createdAt DateTime @default(now())
+}
+
+model Notification {
+  id         String    @id @default(uuid()) @db.Uuid
+  orgId      String?   @db.Uuid
+  subjectId  String?
+  channel    String
+  toEnc      String
+  subject    String?
+  bodyEnc    String
+  template   String
+  dedupeKey  String    @unique
+  status     String    @default("queued")
+  attempts   Int       @default(0)
+  sendAt     DateTime
+  claimedAt  DateTime?
+  sentAt     DateTime?
+  providerId String?
+  lastError  String?
+  createdAt  DateTime  @default(now())
+
+  @@index([status, sendAt])
+  @@index([subjectId])
+}
+
+model Member {
+  id               String       @id @default(uuid()) @db.Uuid
+  orgId            String       @db.Uuid
+  org              Organization @relation(fields: [orgId], references: [id])
+  userId           String?      @unique @db.Uuid
+  user             User?        @relation(fields: [userId], references: [id])
+  displayName      String
+  phoneEnc         String
+  phoneHash        String       @unique
+  language         String       @default("en")
+  stateCode        String       @default("NE")
+  smsConsentAt     DateTime?
+  smsOptOutAt      DateTime?
+  /// First day of the period the state will look back over.
+  periodStart      String
+  /// Date the renewal is due, from the member's state letter.
+  renewalDue       String
+  /// Date printed on a state notice, and the date it arrived if later than the 5-day presumption.
+  noticeDate       String?
+  noticeReceivedOn String?
+  /// Answer-by date printed on the letter. The earlier of this and the computed date wins.
+  noticeDueOn      String?
+  seasonalWorker   Boolean      @default(false)
+  assignedToId     String?      @db.Uuid
+  outcome          String?
+  createdAt        DateTime     @default(now())
+  archivedAt       DateTime?
+  activities       Activity[]
+  exemptions       Exemption[]
+  documents        Document[]
+  submissions      Submission[]
+  notes            Note[]
+
+  @@index([orgId, renewalDue])
+}
+
+/// One logged fact about a month: hours, income, or school enrollment.
+model Activity {
+  id          String   @id @default(uuid()) @db.Uuid
+  memberId    String   @db.Uuid
+  member      Member   @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  kind        String
+  date        String
+  hours       Decimal? @db.Decimal(6, 2)
+  incomeCents Int?
+  creditHours Decimal? @db.Decimal(4, 1)
+  halfTime    Boolean?
+  place       String?
+  documentId  String?  @db.Uuid
+  clientId    String?  @db.Uuid
+  createdAt   DateTime @default(now())
+
+  @@unique([memberId, clientId])
+  @@index([memberId, date])
+}
+
+model Exemption {
+  id        String   @id @default(uuid()) @db.Uuid
+  memberId  String   @db.Uuid
+  member    Member   @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  code      String
+  startsOn  String
+  endsOn    String?
+  status    String   @default("claimed")
+  createdAt DateTime @default(now())
+
+  @@index([memberId])
+}
+
+model Document {
+  id           String    @id @default(uuid()) @db.Uuid
+  memberId     String    @db.Uuid
+  member       Member    @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  fileId       String    @db.Uuid
+  kind         String
+  month        String?
+  status       String    @default("pending")
+  reviewNote   String?
+  reviewedById String?   @db.Uuid
+  reviewedAt   DateTime?
+  ocrStatus    String    @default("pending")
+  /// Encrypted JSON: figures read from the document, awaiting confirmation.
+  extractedEnc String?
+  createdAt    DateTime  @default(now())
+
+  @@index([memberId, status])
+}
+
+model Submission {
+  id           String   @id @default(uuid()) @db.Uuid
+  memberId     String   @db.Uuid
+  member       Member   @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  fileId       String   @db.Uuid
+  months       String[]
+  status       String   @default("prepared")
+  method       String?
+  submittedOn  String?
+  confirmation String?
+  createdAt    DateTime @default(now())
+
+  @@index([memberId])
+}
+
+model Note {
+  id        String   @id @default(uuid()) @db.Uuid
+  memberId  String   @db.Uuid
+  member    Member   @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  authorId  String   @db.Uuid
+  bodyEnc   String
+  createdAt DateTime @default(now())
+
+  @@index([memberId])
+}
+
+model OtpChallenge {
+  id        String    @id @default(uuid()) @db.Uuid
+  phoneHash String
+  codeHash  String
+  attempts  Int       @default(0)
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([phoneHash, createdAt])
+}
+
+model Payment {
+  id          String       @id @default(uuid()) @db.Uuid
+  orgId       String       @db.Uuid
+  org         Organization @relation(fields: [orgId], references: [id])
+  provider    String
+  providerRef String       @unique
+  amountCents Int
+  quantity    Int          @default(1)
+  status      String       @default("pending")
+  createdAt   DateTime     @default(now())
+  paidAt      DateTime?
+
+  @@index([orgId, status])
+}
